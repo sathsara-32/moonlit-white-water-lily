@@ -1,0 +1,261 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Moonlit Blue Water Lily</title>
+<meta name="claude:search" content="An interactive 3D animation of a blue water lily blooming on a dark, moonlit pond. A closed bud slowly opens petal by petal while ripples, reflections and glowing particles drift by. Drag or pinch to look around, tap the water to make ripples, and press Replay to watch it bloom again. Also described as a lily pond or moonlit flower animation.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>
+:root{--bg:#04080d;--fg:#eaf2f4;--btn:rgba(255,255,255,.1);--bd:rgba(255,255,255,.3);box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#04080d;--fg:#eaf2f4;--btn:rgba(255,255,255,.1);--bd:rgba(255,255,255,.3)}}
+:root[data-theme="dark"]{--bg:#04080d;--fg:#eaf2f4;--btn:rgba(255,255,255,.1);--bd:rgba(255,255,255,.3)}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+html,body{height:100%;margin:0;background:var(--bg);overflow:hidden;overscroll-behavior:none;-webkit-tap-highlight-color:transparent;user-select:none;-webkit-user-select:none}
+canvas{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none;cursor:grab}
+body::after{content:"";position:fixed;inset:0;pointer-events:none;background:radial-gradient(ellipse at 50% 52%,transparent 48%,rgba(2,5,9,.72) 100%)}
+#hud{position:fixed;left:0;right:0;bottom:0;z-index:2;display:flex;flex-direction:column;align-items:center;gap:12px;padding:0 16px calc(18px + env(safe-area-inset-bottom,0px));pointer-events:none;color:var(--fg);font:13px/1.3 system-ui,-apple-system,"Segoe UI",sans-serif;text-align:center}
+#hint{opacity:.65;transition:opacity 1.6s;text-shadow:0 1px 6px #000}
+button{pointer-events:auto;min-height:44px;padding:0 24px;border-radius:999px;border:1px solid var(--bd);background:var(--btn);color:var(--fg);font:500 15px/1 system-ui,-apple-system,"Segoe UI",sans-serif;letter-spacing:.02em;cursor:pointer;backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px)}
+button:active{background:rgba(255,255,255,.2)}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="hud"><div id="hint">Drag to rotate · pinch or scroll to zoom · tap the water</div><button id="re" type="button">↻ Replay bloom</button></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+(()=>{
+const $=i=>document.getElementById(i),cvs=$('c'),hint=$('hint');
+let renderer;
+try{renderer=new THREE.WebGLRenderer({canvas:cvs,antialias:true,powerPreference:'high-performance'})}catch(e){hint.textContent='WebGL isn’t available in this browser.';return}
+renderer.setClearColor(0x04080d);
+const scene=new THREE.Scene(),camera=new THREE.PerspectiveCamera(40,1,.1,400),vcam=new THREE.PerspectiveCamera();
+const moon=new THREE.Vector3(-.45,.5,-.75).normalize();
+const U={uTime:{value:0},uT:{value:-1.2},uS:{value:0},uGlow:{value:0},uMoon:{value:moon},uPR:{value:1}};
+let sd=11;const R=()=>(sd=sd*16807%2147483647)/2147483647;
+const SM=(a,b,x)=>{x=Math.min(1,Math.max(0,(x-a)/(b-a)));return x*x*(3-2*x)};
+const mat=(vs,fs,ex,o)=>new THREE.ShaderMaterial(Object.assign({vertexShader:vs,fragmentShader:fs,uniforms:Object.assign({},U,ex)},o));
+const NZ=`float h21(vec2 p){p=fract(p*vec2(123.34,456.21));p+=dot(p,p+45.32);return fract(p.x*p.y);}
+float vn(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.0-2.0*f);return mix(mix(h21(i),h21(i+vec2(1.0,0.0)),f.x),mix(h21(i+vec2(0.0,1.0)),h21(i+vec2(1.0,1.0)),f.x),f.y);}`;
+
+/* ---------- sky ---------- */
+const sky=new THREE.Mesh(new THREE.SphereGeometry(100,32,16),mat(`varying vec3 vD;void main(){vD=position;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}`,`varying vec3 vD;uniform vec3 uMoon;
+void main(){vec3 d=normalize(vD);float h=d.y;
+vec3 c=mix(vec3(0.07,0.11,0.16),vec3(0.004,0.012,0.04),smoothstep(0.0,0.75,h));
+c+=vec3(0.05,0.08,0.11)*exp(-abs(h)*7.0);
+float m=max(dot(d,normalize(uMoon)),0.0);
+c+=vec3(0.35,0.46,0.7)*pow(m,18.0)*0.25+vec3(0.6,0.72,1.0)*pow(m,260.0)*0.35+vec3(1.0,0.98,0.93)*smoothstep(0.9992,0.9996,m)*0.9;
+vec3 g=floor(d*170.0);float s=fract(sin(dot(g,vec3(12.9898,78.233,37.719)))*43758.5453);
+c+=vec3(step(0.9972,s)*smoothstep(0.08,0.5,h)*(0.4+0.6*s));
+gl_FragColor=vec4(c,1.0);}`,{},{side:THREE.BackSide,depthWrite:false,depthTest:false}));
+sky.renderOrder=-10;scene.add(sky);
+
+/* ---------- water (planar reflection + procedural ripples) ---------- */
+const rt=new THREE.WebGLRenderTarget(256,256,{minFilter:THREE.LinearFilter,magFilter:THREE.LinearFilter});
+const tm=new THREE.Matrix4(),taps=[0,1,2,3].map(()=>new THREE.Vector3(0,0,-999));
+const water=new THREE.Mesh(new THREE.PlaneGeometry(240,240),mat(`varying vec3 vW;void main(){vec4 w=modelMatrix*vec4(position,1.0);vW=w.xyz;gl_Position=projectionMatrix*viewMatrix*w;}`,`varying vec3 vW;uniform sampler2D tR;uniform mat4 uTM;uniform float uTime,uGlow;uniform vec3 uMoon;uniform vec3 uTap[4];${NZ}
+vec2 ring(vec2 p,vec2 c,float age){vec2 q=p-c;float d=length(q)+0.001;float x=d-age*0.6;
+float e=exp(-x*x*5.0)*exp(-age*0.45)/(1.0+d)*step(0.0,age);
+return q/d*e*(14.0*cos(x*14.0)-10.0*x*sin(x*14.0))*0.011;}
+void main(){vec2 p=vW.xz;vec2 g=vec2(0.0);
+for(int i=0;i<5;i++){float fi=float(i);float T=7.0+fi*2.3;float ph=uTime/T+fi*0.37;float cy=floor(ph);
+vec2 c=fi<0.5?vec2(0.0):(vec2(h21(vec2(cy,fi)),h21(vec2(fi,cy+3.1)))-0.5)*9.0;
+g+=ring(p,c,fract(ph)*T);}
+for(int i=0;i<4;i++)g+=ring(p,uTap[i].xy,uTime-uTap[i].z);
+g+=vec2(cos(p.x*2.3+uTime*0.5+sin(p.y*1.7)),cos(p.y*2.9-uTime*0.45+sin(p.x*1.3)))*0.012;
+g+=vec2(cos(p.x*6.1-p.y*4.3+uTime*0.9),cos(p.y*5.3+p.x*3.7-uTime*0.8))*0.006;
+vec3 N=normalize(vec3(-g.x,1.0,-g.y));
+vec3 V=normalize(cameraPosition-vW);
+float fr=0.04+0.96*pow(1.0-max(dot(N,V),0.0),5.0);
+vec4 rc=uTM*vec4(vW,1.0);
+vec3 rf=texture2D(tR,rc.xy/rc.w+N.xz*0.4).rgb;
+vec3 col=mix(vec3(0.004,0.022,0.03),rf,0.34+0.66*fr);
+vec3 Rf=reflect(-V,N);float sp=max(dot(Rf,normalize(uMoon)),0.0);
+col+=vec3(0.8,0.9,1.0)*(pow(sp,700.0)*1.2+pow(sp,50.0)*0.06);
+col+=vec3(0.35,0.5,0.4)*uGlow*0.10*exp(-dot(p,p)*0.22);
+gl_FragColor=vec4(col,1.0);}`,{tR:{value:rt.texture},uTM:{value:tm},uTap:{value:taps}}));
+water.rotation.x=-Math.PI/2;scene.add(water);
+
+/* ---------- lily pads ---------- */
+const padG=(()=>{const NR=10,NS=64,nt=.42,pos=[],uv=[],idx=[];
+for(let i=0;i<=NR;i++){const r=i/NR;for(let j=0;j<=NS;j++){const a=nt/2+(6.2832-nt)*j/NS,rr=r*(1+.03*Math.sin(a*7+1));
+pos.push(Math.cos(a)*rr,.014+Math.pow(r,5)*.11+Math.sin(a*5)*.012*r*r,Math.sin(a)*rr);uv.push(a,r)}}
+for(let i=0;i<NR;i++)for(let j=0;j<NS;j++){const p=i*(NS+1)+j;idx.push(p,p+1,p+NS+1,p+1,p+NS+2,p+NS+1)}
+const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.Float32BufferAttribute(pos,3));g.setAttribute('uv',new THREE.Float32BufferAttribute(uv,2));g.setIndex(idx);g.computeVertexNormals();return g})();
+const padV=`varying vec2 vP;varying vec3 vN,vW;void main(){vP=uv;vN=normalize((modelMatrix*vec4(normal,0.0)).xyz);vec4 w=modelMatrix*vec4(position,1.0);vW=w.xyz;gl_Position=projectionMatrix*viewMatrix*w;}`;
+const padF=`varying vec2 vP;varying vec3 vN,vW;uniform vec3 uMoon,uTint;${NZ}
+void main(){float a=vP.x,r=vP.y;
+vec3 V=normalize(cameraPosition-vW),N=normalize(vN);if(!gl_FrontFacing)N=-N;
+float la=abs(fract(a*2.5465)-0.5)*2.0,lb=abs(fract(a*5.093+0.25)-0.5)*2.0;
+float vein=smoothstep(0.9,1.0,la)*(1.0-0.5*r)+smoothstep(0.9,1.0,lb)*smoothstep(0.25,0.6,r)*0.6;
+float mot=vn(vec2(a*5.0,r*14.0))*0.6+vn(vec2(a*14.0,r*30.0))*0.4;
+vec3 g=mix(vec3(0.02,0.12,0.06),vec3(0.07,0.27,0.10),mot)*uTint;
+g=mix(g,vec3(0.16,0.36,0.16),vein*0.85);
+g=mix(g,vec3(0.22,0.12,0.07),smoothstep(0.955,1.0,r));
+if(!gl_FrontFacing)g=vec3(0.22,0.07,0.12);
+vec3 L=normalize(uMoon),H=normalize(L+V);
+float d=max(dot(N,L),0.0);
+vec3 c=g*(vec3(0.10,0.14,0.2)+vec3(0.5,0.62,0.9)*d*0.9);
+c+=vec3(0.55,0.7,1.0)*pow(max(dot(N,H),0.0),60.0)*0.5+vec3(0.04,0.08,0.12)*pow(1.0-max(dot(N,V),0.0),3.0);
+c+=vec3(0.6,0.8,1.0)*smoothstep(0.84,0.9,vn(vec2(a*45.0,r*95.0)))*(0.35+d)*step(0.12,r)*float(gl_FrontFacing);gl_FragColor=vec4(1.0-exp(-c*1.5),1.0);}`;
+const pads=[[-2.7,1.4,1.15],[2.9,1,1],[1.4,-3,1.3],[-1.6,-2.3,.95],[3.9,-2.3,1.2],[-4.3,-.6,1.25],[.2,3.4,1.1],[-1,5.2,1.3],[3.6,3.9,1],[-5.5,3.2,1.1],[6.4,.4,1],[-2.9,-5.1,1.2],[1.5,-5.6,1.15],[5.2,-5,1.3],[-6.5,-3.2,1],[-7.5,1.5,1.2],[7,3.5,1.1],[4.7,-.3,.8],[-.3,-4.6,.85],[-4.5,5.6,.9],[6,6.2,1.1],[1.9,7.2,1.2],[-9,-4,1.1],[8.6,-1.8,1.1],[3.4,-7.3,1.2],[-9.2,3.4,1.2]].map(([x,z,s])=>{
+const m=new THREE.Mesh(padG,mat(padV,padF,{uTint:{value:new THREE.Vector3(.85+R()*.3,.9+R()*.2,.8+R()*.35)}},{side:THREE.DoubleSide}));
+m.position.set(x,0,z);m.scale.setScalar(s);m.rotation.y=R()*6.28;scene.add(m);return m});
+
+/* ---------- the flower ---------- */
+const flower=new THREE.Group();scene.add(flower);
+const petV=`attribute vec4 aP;attribute vec4 aS;uniform float uT,uTime;
+varying vec2 vUv;varying vec3 vN,vW;varying vec4 vI;varying vec3 vT;
+const float PI=3.14159265;
+vec3 P(float s,float v,float e,float mw){
+float lay=aP.y,L=aP.z,W=aP.w,sd=aS.y;
+float f0=mix(0.3,1.5-0.14*lay,e)+(sd-0.5)*0.16*e+sin(uTime*0.7+sd*6.283+lay*0.9)*0.03*e*(0.4+0.15*lay);
+float k=mix(-0.75,-0.12-0.08*lay,e)+sin(uTime*1.1+sd*9.0)*0.05*e;
+float ph=f0+k*v;
+float r=L*(cos(f0)-cos(ph))/k;
+float y=L*(sin(ph)-sin(f0))/k;
+float w=max(W*pow(max(sin(PI*pow(v,0.8)),0.0),0.75),mw*W);
+float cv=mix(3.0+0.7*lay,aS.z,e);
+float al=s*w*cv;
+float zi=(1.0-cos(al))/cv+0.02*s*s*sin(v*9.0+sd*30.0+uTime*0.5)*e*v;
+vec2 q=vec2(aS.w+r,y)+zi*vec2(-cos(ph),sin(ph));
+float a=aP.x,xt=sin(al)/cv;
+return vec3(cos(a)*q.x-sin(a)*xt,q.y+0.03,sin(a)*q.x+cos(a)*xt);}
+void main(){
+float t=clamp((uT-aS.x)/5.5,0.0,1.0);
+float e=t*t*t*(t*(t*6.0-15.0)+10.0);
+float s=position.x,v=position.y;
+vec3 p=P(s,v,e,0.0);
+vec3 du=P(s+0.04,v,e,0.12)-P(s-0.04,v,e,0.12);vec3 n=cross(du,P(s,min(v+0.01,1.0),e,0.12)-P(s,max(v-0.01,0.0),e,0.12));vT=(modelMatrix*vec4(du,0.0)).xyz;
+vN=normalize((modelMatrix*vec4(n,0.0)).xyz);
+vec4 w=modelMatrix*vec4(p,1.0);
+vW=w.xyz;vUv=vec2(s,v);vI=vec4(aP.y,aS.y,e,aS.x);
+gl_Position=projectionMatrix*viewMatrix*w;}`;
+const petF=`varying vec2 vUv;varying vec3 vN,vW;varying vec4 vI;varying vec3 vT;uniform vec3 uMoon;uniform float uGlow;
+void main(){
+float s=vUv.x,v=vUv.y,lay=vI.x,sd=vI.y;
+vec3 V=normalize(cameraPosition-vW),N=normalize(vN);
+bool ins=dot(N,V)>0.0;if(!ins)N=-N;
+float as=abs(s);
+float Fp=s*46.0+sin(v*5.0+s*6.0+sd*40.0)*1.1,fib=sin(Fp);
+float Gp=s*15.7+sin(v*4.0+sd*9.0)*0.2;
+vec3 Tt=normalize(vT-N*dot(vT,N));
+float bump=clamp((cos(Fp)*0.0736-sign(cos(Gp))*sin(Gp)*0.055)/(length(vT)/0.08+0.03),-0.45,0.45)/(1.0+0.06*length(cameraPosition-vW));
+N=normalize(N-Tt*bump);
+float vein=smoothstep(0.55,1.0,abs(cos(s*15.7+sin(v*4.0+sd*9.0)*0.2)));
+vec3 ivory=vec3(0.22,0.46,1.0);
+vec3 base=mix(vec3(0.86,0.95,0.80),ivory,smoothstep(0.0,0.42,v));
+base=mix(base,vec3(0.42,0.34,0.96),smoothstep(0.6,1.0,v)*0.55);
+base*=0.93+0.07*fib;base=mix(base,base*vec3(0.62,0.68,1.12),vein*0.6*(1.0-0.5*v));base=mix(base,vec3(0.75,0.88,1.0),lay*0.07);
+float sepal=1.0-smoothstep(0.4,1.0,lay);
+vec3 gr=mix(vec3(0.32,0.62,0.52),base,smoothstep(0.08,0.8,v));
+base=mix(base,gr,sepal*(ins?0.2:0.9));
+vec3 L=normalize(uMoon),H=normalize(L+V);
+float wr=clamp((dot(N,L)+0.4)/1.4,0.0,1.0);
+vec3 amb=mix(vec3(0.12,0.15,0.22),vec3(0.26,0.34,0.42),N.y*0.5+0.5);
+float tr=pow(clamp(0.5-0.5*dot(N,L),0.0,1.0),2.0)*0.35;
+float inner=exp(-length(vW.xz)*1.1)*(ins?1.0:0.3);
+vec3 lit=base*(amb+vec3(0.8,0.85,0.95)*wr+vec3(0.55,0.75,1.0)*tr+0.14)+vec3(1.0,0.85,0.55)*inner*0.10*uGlow;
+float rim=pow(1.0-abs(dot(N,V)),3.0);
+lit+=vec3(0.85,0.92,1.0)*(pow(max(dot(N,H),0.0),24.0)*0.30*(0.8+0.2*fib)+rim*0.16);
+lit+=vec3(0.9,0.95,1.0)*smoothstep(0.3,1.0,fib)*0.03*(0.5+rim*2.0);
+float edge=smoothstep(0.78,1.0,max(as,v));
+lit+=vec3(0.9,0.96,1.0)*edge*0.10;
+float lm=dot(lit,vec3(0.3,0.59,0.11));lit*=(1.0-exp(-lm*1.6))/max(lm,0.001);gl_FragColor=vec4(min(lit,1.0),1.0-0.55*edge);}`;
+{const LY=[[6,1.55,.4,.9,.2],[9,1.5,.37,1.2,.17],[12,1.32,.34,1.5,.14],[14,1.08,.28,1.8,.11],[15,.82,.22,2.2,.08]],ST=[.8,2.6,4.4,6.2,8],NS=12,NV=22,pos=[],AP=[],AS=[],idx=[];let b=0;
+LY.forEach(([n,len,W,cup,rb],lay)=>{for(let i=0;i<n;i++){
+const az=(i/n+lay*.29)*6.2832+(R()-.5)*.12,dl=ST[lay]+((i*.618034)%1)*3,sv=R(),pl=len*(.94+R()*.1),pw=W*(.92+R()*.16),prb=rb+(i%2?.012:-.008);
+for(let v=0;v<=NV;v++)for(let s=0;s<=NS;s++){pos.push(-1+2*s/NS,v/NV,0);AP.push(az,lay,pl,pw);AS.push(dl,sv,cup,prb)}
+for(let v=0;v<NV;v++)for(let s=0;s<NS;s++){const a=b+v*(NS+1)+s,c=a+NS+1;idx.push(a,c,a+1,a+1,c,c+1)}
+b+=(NV+1)*(NS+1)}});
+const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.Float32BufferAttribute(pos,3));g.setAttribute('aP',new THREE.Float32BufferAttribute(AP,4));g.setAttribute('aS',new THREE.Float32BufferAttribute(AS,4));g.setIndex(idx);
+const m=new THREE.Mesh(g,mat(petV,petF,{},{side:THREE.DoubleSide,transparent:true}));m.frustumCulled=false;m.renderOrder=2;flower.add(m)}
+
+/* stamens: ~200 curved golden filaments with anthers, animated in the vertex shader */
+{const RW=[0,.3,.6,.75,.78,1],A=[],B=[],pos=[],idx=[];let n=0;
+[[56,0],[96,.35],[128,.7],[90,1]].forEach(([c,ring])=>{for(let i=0;i<c;i++){
+const az=(i+R()*.6)/c*6.2832,r0=.02+.1*ring,len=.28+.16*ring+R()*.06,sv=R();
+RW.forEach(t=>{for(const sg of[-1,1]){pos.push(0,0,0);A.push(az,r0,len,ring);B.push(t,sg,sv)}});
+for(let k=0;k<5;k++){const a=n+k*2;idx.push(a,a+2,a+1,a+1,a+2,a+3)}n+=12}});
+const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.Float32BufferAttribute(pos,3));g.setAttribute('aA',new THREE.Float32BufferAttribute(A,4));g.setAttribute('aB',new THREE.Float32BufferAttribute(B,3));g.setIndex(idx);
+const m=new THREE.Mesh(g,mat(`attribute vec4 aA;attribute vec3 aB;uniform float uS,uTime;varying vec3 vC;varying float vT;
+void main(){float ring=aA.w,t=aB.x;
+float e=clamp(uS*1.6-ring*0.6,0.0,1.0);e=e*e*(3.0-2.0*e);
+float lean=mix(0.04,0.05+0.42*ring,e)+sin(uTime*0.9+aB.z*6.283)*0.025*e;
+float len=aA.z*mix(0.55,1.0,e);
+float ph=lean*(0.7+0.5*t);
+float r=aA.y+len*t*sin(ph);
+float y=0.05+len*t*cos(ph)*(1.0-0.1*t);
+float an=step(0.765,t);
+float w=aB.y*(0.013+0.011*an)*(1.0-0.6*t*(1.0-an))*(1.0-0.55*step(0.99,t));
+float az=aA.x;
+vec3 p=vec3(cos(az)*r-sin(az)*w,y,sin(az)*r+cos(az)*w);
+vC=mix(vec3(1.0,0.88,0.42),vec3(1.0,0.64,0.12),an)*(0.75+0.35*t);vT=an;
+gl_Position=projectionMatrix*modelViewMatrix*vec4(p,1.0);}`,`varying vec3 vC;varying float vT;void main(){gl_FragColor=vec4(1.0-exp(-vC*(1.9+0.5*vT)),1.0);}`,{},{side:THREE.DoubleSide}));
+m.frustumCulled=false;flower.add(m)}
+
+/* golden stigma disc + soft heart glow */
+const stig=new THREE.Mesh(new THREE.CylinderGeometry(.15,.1,.08,28),mat(`varying vec3 vL,vN;void main(){vL=position;vN=normal;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}`,`varying vec3 vL,vN;void main(){float ray=0.5+0.5*sin(atan(vL.z,vL.x)*18.0);vec3 c=mix(vec3(0.7,0.45,0.06),vec3(1.0,0.82,0.28),ray)*(0.6+0.4*normalize(vN).y);gl_FragColor=vec4(c,1.0);}`,{}));
+stig.position.y=.06;flower.add(stig);
+const gc=document.createElement('canvas');gc.width=gc.height=128;
+{const x=gc.getContext('2d'),g=x.createRadialGradient(64,64,0,64,64,64);g.addColorStop(0,'rgba(255,230,170,1)');g.addColorStop(.35,'rgba(255,200,110,.35)');g.addColorStop(1,'rgba(255,180,80,0)');x.fillStyle=g;x.fillRect(0,0,128,128)}
+const glow=new THREE.Sprite(new THREE.SpriteMaterial({map:new THREE.CanvasTexture(gc),blending:THREE.AdditiveBlending,depthWrite:false,depthTest:false,transparent:true,opacity:0}));
+glow.position.set(0,.3,0);glow.scale.set(2.2,2.2,1);glow.renderOrder=3;flower.add(glow);
+
+/* ---------- glowing particles ---------- */
+{const pos=[],aR=[];for(let i=0;i<420;i++){const r=Math.sqrt(R())*6.5,a=R()*6.2832;pos.push(Math.cos(a)*r,R()*3.4,Math.sin(a)*r);aR.push(R(),R(),R(),R())}
+const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.Float32BufferAttribute(pos,3));g.setAttribute('aR',new THREE.Float32BufferAttribute(aR,4));
+const p=new THREE.Points(g,mat(`attribute vec4 aR;uniform float uTime,uPR;varying float vA;varying vec3 vC;
+void main(){vec3 p=position;p.y=mod(p.y+uTime*(0.05+0.09*aR.y),3.4);
+p.x+=sin(uTime*0.3+aR.x*40.0)*0.25;p.z+=cos(uTime*0.26+aR.z*40.0)*0.25;
+vA=smoothstep(0.0,0.5,p.y)*(1.0-smoothstep(2.4,3.4,p.y))*(0.55+0.45*sin(uTime*(1.0+2.0*aR.y)+aR.x*50.0));
+vC=mix(vec3(1.0,0.82,0.45),vec3(0.55,0.8,1.0),smoothstep(1.0,4.0,length(p.xz)));
+vec4 mv=modelViewMatrix*vec4(p,1.0);
+gl_PointSize=(4.0+9.0*aR.w)*uPR*(5.0/-mv.z);
+gl_Position=projectionMatrix*mv;}`,`varying float vA;varying vec3 vC;void main(){float d=length(gl_PointCoord-0.5);float a=1.0-smoothstep(0.0,0.5,d);gl_FragColor=vec4(vC*1.4,a*a*vA);}`,{},{transparent:true,depthWrite:false,blending:THREE.AdditiveBlending}));
+p.frustumCulled=false;p.renderOrder=3;scene.add(p)}
+
+/* ---------- camera, input ---------- */
+let az=.5,el=.5,zoom=1,vaz=0,vel=0,baseR=6,pr=Math.min(devicePixelRatio||1,1.75),drag=false,moved=0,t0=0,pinch=0,tapI=0,B=-1.2,T=0;
+const tgt=new THREE.Vector3(0,.35,0),CL=(v,a,b)=>Math.min(b,Math.max(a,v));
+function place(){const r=baseR*zoom,ce=Math.cos(el);camera.position.set(tgt.x+r*ce*Math.sin(az),tgt.y+r*Math.sin(el),tgt.z+r*ce*Math.cos(az));camera.lookAt(tgt)}
+function resize(){const w=innerWidth,h=innerHeight,as=w/h;
+renderer.setPixelRatio(pr);renderer.setSize(w,h,false);
+camera.aspect=as;camera.fov=as<1?52:40;camera.updateProjectionMatrix();
+baseR=Math.max(5.2,4.4/(2*Math.tan(camera.fov*Math.PI/360)*as));
+rt.setSize(Math.max(2,Math.floor(w*pr*.5)),Math.max(2,Math.floor(h*pr*.5)));U.uPR.value=pr}
+addEventListener('resize',resize);resize();
+const ray=new THREE.Raycaster(),pl=new THREE.Plane(new THREE.Vector3(0,1,0),0),hit=new THREE.Vector3(),nd=new THREE.Vector2();
+function tap(x,y){nd.set(x/innerWidth*2-1,-(y/innerHeight)*2+1);ray.setFromCamera(nd,camera);if(ray.ray.intersectPlane(pl,hit))taps[tapI++%4].set(hit.x,hit.z,T)}
+const ptr=new Map(),pd=()=>{const a=[...ptr.values()];return Math.hypot(a[0][0]-a[1][0],a[0][1]-a[1][1])||1};
+cvs.addEventListener('pointerdown',e=>{cvs.setPointerCapture(e.pointerId);ptr.set(e.pointerId,[e.clientX,e.clientY]);moved=0;t0=performance.now();drag=true;vaz=vel=0;if(ptr.size==2)pinch=pd()});
+cvs.addEventListener('pointermove',e=>{const p=ptr.get(e.pointerId);if(!p)return;const dx=e.clientX-p[0],dy=e.clientY-p[1];p[0]=e.clientX;p[1]=e.clientY;moved+=Math.abs(dx)+Math.abs(dy);
+if(ptr.size==1){az-=dx*.0065;el=CL(el+dy*.005,.1,1.3);vaz=-dx*.0065;vel=dy*.005}
+else if(ptr.size==2){const d=pd();zoom=CL(zoom*pinch/d,.55,1.7);pinch=d}});
+const up=e=>{if(!ptr.has(e.pointerId))return;if(ptr.size==1&&moved<8&&performance.now()-t0<400)tap(e.clientX,e.clientY);ptr.delete(e.pointerId);drag=ptr.size>0};
+cvs.addEventListener('pointerup',up);cvs.addEventListener('pointercancel',up);
+cvs.addEventListener('wheel',e=>{e.preventDefault();zoom=CL(zoom*(1+Math.sign(e.deltaY)*.08),.55,1.7)},{passive:false});
+$('re').onclick=()=>{B=-1.2;taps[tapI++%4].set(0,0,T)};
+window.lilySeek=t=>{B=t};
+setTimeout(()=>{hint.style.opacity=0},7000);
+
+/* ---------- mirror pass + loop ---------- */
+function reflect(){
+vcam.fov=camera.fov;vcam.aspect=camera.aspect;vcam.near=camera.near;vcam.far=camera.far;vcam.updateProjectionMatrix();
+vcam.position.set(camera.position.x,-camera.position.y,camera.position.z);vcam.up.set(0,-1,0);vcam.lookAt(tgt.x,-tgt.y,tgt.z);vcam.updateMatrixWorld();
+tm.set(.5,0,0,.5,0,.5,0,.5,0,0,.5,.5,0,0,0,1).multiply(vcam.projectionMatrix).multiply(vcam.matrixWorldInverse);
+water.visible=false;renderer.setRenderTarget(rt);renderer.render(scene,vcam);renderer.setRenderTarget(null);water.visible=true}
+let last=performance.now(),fa=0,fn=0;
+function frame(now){requestAnimationFrame(frame);
+const dt=Math.min(.05,Math.max(0,(now-last)/1000));last=now;T+=dt;B+=dt;
+if(!drag){az+=vaz+dt*.03;el=CL(el+vel,.1,1.3);vaz*=.93;vel*=.9}
+U.uTime.value=T;U.uT.value=B;U.uS.value=SM(9,16,B);U.uGlow.value=SM(5,15,B);glow.material.opacity=.3*U.uGlow.value;
+flower.position.y=Math.sin(T*.7)*.006;flower.rotation.z=Math.sin(T*.5)*.008;flower.rotation.x=Math.cos(T*.43)*.008;
+pads.forEach((m,i)=>{m.position.y=Math.sin(T*.7+i*1.7)*.006;m.rotation.x=Math.sin(T*.5+i)*.012;m.rotation.z=Math.cos(T*.45+i*2)*.012});
+place();reflect();renderer.render(scene,camera);
+fa+=dt;if(++fn==90){if(fa/90>.036&&pr>1){pr=Math.max(1,pr-.25);resize()}fa=0;fn=0}}
+requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
